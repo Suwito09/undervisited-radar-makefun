@@ -12,20 +12,30 @@ within the 30 days after the snapshot.
    week), shrunk by the number of nonzero days so a 3-day launch ramp
    cannot pose as sustained growth; trimmed recent level; spike ratios;
    residual noise; favorites share; session length.
-2. **Ensemble of two scorers** on the same 20 features, combined by
+2. **Four extra features (v2) for young games and for the distance
+   still to go**: the log mean over a game's nonzero days (an
+   undiluted launch level — the 3-day mean divides a 1-day-old game's
+   level by 3 with pre-release zeros), the log of its last nonzero
+   day, the log gap between the daily visits it still needs to reach
+   100,000 in 30 days and that nonzero mean, and the log of its first
+   nonzero day. These lift 1-day-old breakouts that v1 ranked 19th–
+   39th into the top 4 (p05, p09).
+3. **Ensemble of two scorers** on the same 24 features, combined by
    within-snapshot rank percentile: a regularised logistic regression
-   and a small depth-2 gradient-boosted tree ensemble (120 rounds).
-   Fitted parameters are in `weights.json` (fitted offline on the 12
-   public practice snapshots).
-3. **Week-type detection from the platform itself**: the median
+   and a small depth-2 gradient-boosted tree ensemble (80 rounds,
+   learning rate 0.08). Fitted parameters are in `weights.json`
+   (fitted offline on the 12 public practice snapshots).
+4. **Week-type detection from the platform itself**: the median
    Theil–Sen slope of the ineligible (big) games and the log-slope of
    their total daily visits. Viral weeks get 10 picks, other breakout
-   weeks 5. When both platform signals are clearly negative the week
-   is a no-breakout week and the answer is the empty list — the only
-   way to pass such a test.
+   weeks 4 — the fifth pick never hit in any practice week, and a
+   shorter list shrinks the score's denominator on quiet weeks that
+   carry only 2–4 breakouts. When both platform signals are clearly
+   negative the week is a no-breakout week and the answer is the empty
+   list — the only way to pass such a test.
 
-Pure Python 3 standard library, deterministic, no network, ~0.1 s
-per snapshot (limit: 2 s).
+Pure Python 3 standard library, deterministic, no network, ~0.05–
+0.14 s per snapshot (limit: 2 s).
 
 ## Run locally
 
@@ -38,7 +48,19 @@ exactly as the grader mounts them.
 
 ## Validation (official checker, 13 public examples)
 
-12/13 pass at bar 0.4 (ex1 scores 1.0; the three no-breakout weeks
-score 1.0 with empty lists); only p01 fails (0.15). Mean DCG 0.73.
-Leave-one-snapshot-out cross-validation of the same approach gives
-mean DCG 0.72 and 11/12 practice passes.
+12/13 pass at bar 0.4; mean DCG 0.772 (v1: 0.731). Per case: ex1
+1.000; p01 0.195 (fails); p02 0.637; p03 0.637; p04 0.699; p05 0.805;
+p06 0.567; p07 0.711; p08 0.863; p09 0.922; p10–p12 1.000 (empty
+lists). Leave-one-snapshot-out cross-validation of the same setup
+gives mean DCG 0.72 and 11/12 practice passes. Two runs of every case
+produce byte-identical output.
+
+p01 still fails: its second breakout is a 3-day-old game whose daily
+counts fall (1195, 954, 810) and which only just crossed 100,000
+(108,644), while a near-identical young game reached only 57,803 —
+no signal in the snapshot separates them, and the rules note some
+breakouts are flat at the snapshot and surge only afterwards. The v2
+features move it from rank 10 to rank 8, not into the top 4. The
+gate thresholds were tested at ±0.002–0.003 and left unchanged: every
+shift was a no-op on the practice set, and moving either threshold
+toward its nearest case only trades one thin margin for another.

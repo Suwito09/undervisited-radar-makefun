@@ -4,13 +4,20 @@
 Reads one snapshot JSON from /input/<id>.in and writes {"ranked": [...]}
 to /output/<id>.out. Pure standard library, deterministic, no network.
 
-Method (fitted offline on the 12 public practice snapshots):
+Method (v2; fitted offline on the 12 public practice snapshots):
   * Per game, robust trend features from the 14 daily counts: Theil-Sen
     slope of log daily visits (overall, recent-week and early-week),
     shrunk by the number of nonzero days so a 3-day launch ramp cannot
     masquerade as sustained growth, plus trimmed recent level, spike
     ratios, residual noise, favorites share and session length.
-  * Two scorers on the same 20 features, ensembled by within-snapshot
+  * Four extra features for young games and for how far a game still
+    has to go: the log mean over its nonzero days (a launch-day level
+    that the 3-day mean dilutes with pre-release zeros), the log of its
+    last nonzero day, the log gap between the daily visits it still
+    needs to reach 100,000 in 30 days and that nonzero mean, and the
+    log of its first nonzero day. A 1-day-old game with 1,400 visits
+    scores its level at log(1400), not log(1400/3).
+  * Two scorers on the same 24 features, ensembled by within-snapshot
     rank percentile: a regularised logistic regression and a small
     depth-2 gradient-boosted tree ensemble (80 rounds, learning rate
     0.08). Their fitted parameters live in weights.json next to this
@@ -22,10 +29,12 @@ Method (fitted offline on the 12 public practice snapshots):
   * Week-type read from the platform itself: the median Theil-Sen slope
     of the ineligible (big) games and the log-slope of their total daily
     visits. A viral week (median slope >= 0.02) gets 10 picks, other
-    breakout weeks 5. A week where both platform signals are clearly
-    negative (log-slope <= -0.008 and median slope <= -0.017) is a
-    no-breakout week: the answer is the empty list, which is the only
-    way to pass such a test.
+    breakout weeks 4: the fifth pick never hit in any practice week,
+    and a shorter list shrinks the score's denominator on the quiet
+    weeks that carry only 2-4 breakouts. A week where both platform
+    signals are clearly negative (log-slope <= -0.008 and median slope
+    <= -0.017) is a no-breakout week: the answer is the empty list,
+    which is the only way to pass such a test.
 """
 import json
 import math
@@ -101,7 +110,15 @@ def _visits(g):
 
 
 def game_features(g, plat_slope):
-    """The 20 features both scorers consume, in fixed order."""
+    """The 24 features both scorers consume, in fixed order.
+
+    Features 0-19 are the v1 set; 20-23 are the v2 additions for young
+    games and for the remaining distance to 100,000 visits:
+      20 log mean over nonzero days (undiluted launch level),
+      21 log last nonzero day,
+      22 log gap between the daily visits still needed and that mean,
+      23 log first nonzero day (launch level).
+    """
     d = [float(v) for v in (g.get("daily_visits") or [])]
     n = len(d)
     nz = [v for v in d if v > 0]
@@ -136,6 +153,12 @@ def game_features(g, plat_slope):
     log_fav = math.log(max(0.002, fav))
     log_sess = math.log(max(1.0, sess))
     log_last3 = math.log(max(1.0, last3))
+    mean_nz = sum(nz) / nnz if nnz else 0.0
+    last_nz = nz[-1] if nz else 0.0
+    first_nz = nz[0] if nz else 0.0
+    log_mean_nz = math.log(max(1.0, mean_nz))
+    need = max(1.0, (100000.0 - visits) / 30.0)
+    log_gap = math.log(need) - log_mean_nz
     return [
         ts_shrunk, ts_recent, ts_early, ts,
         log_last3, math.log(max(1.0, trim5)), math.log(max(1.0, last7)),
@@ -144,6 +167,8 @@ def game_features(g, plat_slope):
         g33, math.log(max(1.0, spike_med)), math.log(max(1.0, spike)),
         float(nnz), plat_slope, -resid,
         log_last3 * max(0.0, ts_shrunk), ts_shrunk * log_fav, log_fav + log_sess,
+        log_mean_nz, math.log(max(1.0, last_nz)), log_gap,
+        math.log(max(1.0, first_nz)),
     ]
 
 
@@ -228,7 +253,7 @@ def main():
         p_log = rank_percentile(s_log)
         p_gbm = rank_percentile(s_gbm)
         ens = [0.5 * a + 0.5 * b for a, b in zip(p_log, p_gbm)]
-        k = 10 if med_inelig >= 0.02 else 5
+        k = 10 if med_inelig >= 0.02 else 4
         order = sorted(range(len(elig)), key=lambda i: (-ens[i], str(elig[i].get("id", ""))))
         ranked = [str(elig[i].get("id", "")) for i in order[:k]]
     os.makedirs(OUTPUT_DIR, exist_ok=True)
